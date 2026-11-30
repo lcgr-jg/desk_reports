@@ -1,5 +1,5 @@
 """
-China fuels daily — SunSirs spots + JLC indie cracks email.
+China fuels daily — SunSirs spots + JLC/BBG (cracks, export arb, guided).
 
 Reads landing tables from sibling oil_data_ingest (no scrape / no BBG here).
 
@@ -35,6 +35,19 @@ DEFAULT_CRACKS = (
 )
 SAVE_DIR = HERE / "scratch"
 CRACK_PRODUCT_ORDER = ("gasoline", "diesel")
+EXPORT_ARB_ORDER = ("soe_gas_arb", "indie_gas_arb")
+GUIDED_ORDER = ("shandong_guided",)
+
+# Short labels for scorecard rows (product keys stay stable in the parquet).
+PRODUCT_DISPLAY = {
+    "gasoline": "gasoline",
+    "diesel": "diesel",
+    "fuel_oil": "fuel_oil",
+    "lpg": "lpg",
+    "soe_gas_arb": "SOE gas arb",
+    "indie_gas_arb": "Indie gas arb",
+    "shandong_guided": "Shandong guided",
+}
 
 # First weeks: you only. Add teammates later as a comma-separated list.
 RECIPIENTS = "luiscarlos.gaitan@jainglobal.com"
@@ -57,6 +70,11 @@ h2 { font-size: 13px; margin: 0 0 14px 0; font-weight: normal; color: #555; }
 h3 { font-size: 14px; margin: 18px 0 8px 0; color: #1a1a2e; }
 p.headline { font-size: 14px; margin: 0 0 14px 0; line-height: 1.35; }
 p.footnote { font-size: 11px; color: #666; margin: 6px 0 0 0; }
+div.alert-stale {
+  background: #fdecea; border: 1px solid #b00020; color: #8a0018;
+  padding: 10px 12px; margin: 0 0 14px 0; font-size: 13px; line-height: 1.35;
+}
+div.alert-stale strong { color: #b00020; }
 table.score {
   border-collapse: collapse; width: 100%;
   font-size: 12px; margin: 0 0 8px 0;
@@ -79,6 +97,62 @@ def _silence_loggers() -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
+def bbg_staleness(
+    bbg: pd.DataFrame,
+    *,
+    fetch_failed: bool = False,
+    max_age_hours: float = 20.0,
+) -> tuple[bool, str]:
+    """
+    Decide whether to show the red stalled-BBG banner.
+
+    True if the pre-report Bloomberg pull failed, the landing table is empty,
+    or the newest fetched_at is older than max_age_hours.
+    """
+    today = pd.Timestamp.today().normalize()
+    if fetch_failed:
+        if bbg.empty or "fetched_at" not in bbg.columns:
+            return True, (
+                "Bloomberg refresh failed before send. BBG sections below may be "
+                "missing or carried forward from an older landing table."
+            )
+        fetched = pd.to_datetime(bbg["fetched_at"], utc=True).max()
+        as_of = pd.to_datetime(bbg["date"]).max()
+        return True, (
+            f"Bloomberg refresh failed before send. Showing last successful pull "
+            f"(fetched {fetched.tz_convert('UTC').strftime('%Y-%m-%d %H:%M')} UTC; "
+            f"latest print date {pd.Timestamp(as_of):%Y-%m-%d})."
+        )
+    if bbg.empty:
+        return True, (
+            "BBG landing table missing or empty — cracks / export arb / guided "
+            "are stalled. Run oil_data_ingest scripts/fetch_jlc_cracks.py."
+        )
+    if "fetched_at" not in bbg.columns:
+        return True, "BBG landing table has no fetched_at — treat series as stalled."
+    fetched = pd.to_datetime(bbg["fetched_at"], utc=True).max()
+    age_h = (pd.Timestamp.now(tz="UTC") - fetched).total_seconds() / 3600.0
+    # Skip age alarm on weekends for weekday-only jobs (still warn if >3d old).
+    if age_h > max_age_hours:
+        as_of = pd.to_datetime(bbg["date"]).max()
+        weekend = today.dayofweek >= 5
+        if weekend and age_h < 72:
+            return False, ""
+        return True, (
+            f"BBG data looks stalled: last fetch "
+            f"{fetched.tz_convert('UTC').strftime('%Y-%m-%d %H:%M')} UTC "
+            f"({age_h:.0f}h ago); latest print date {pd.Timestamp(as_of):%Y-%m-%d}."
+        )
+    return False, ""
+
+
+def stale_banner_html(message: str) -> str:
+    return (
+        '<div class="alert-stale"><strong>STALLED BBG DATA</strong> — '
+        f"{message}</div>"
+    )
+
+
 def load_prices(path: Path) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(
@@ -91,12 +165,22 @@ def load_prices(path: Path) -> pd.DataFrame:
 
 
 def load_cracks(path: Path) -> pd.DataFrame:
-    """Optional — report still sends if cracks file is missing."""
+    """Optional — report still sends if the BBG landing file is missing."""
     if not path.exists():
         return pd.DataFrame()
     df = pd.read_parquet(path)
     df["date"] = pd.to_datetime(df["date"])
-    return df.sort_values(["product", "date"]).reset_index(drop=True)
+    if "group" not in df.columns:
+        df["group"] = "cracks"
+    else:
+        df["group"] = df["group"].fillna("cracks")
+    return df.sort_values(["group", "product", "date"]).reset_index(drop=True)
+
+
+def filter_group(bbg: pd.DataFrame, group: str) -> pd.DataFrame:
+    if bbg.empty or "group" not in bbg.columns:
+        return pd.DataFrame()
+    return bbg.loc[bbg["group"] == group].copy()
 
 
 def _series_scorecard(
@@ -159,6 +243,34 @@ def cracks_scorecard(cracks: pd.DataFrame) -> pd.DataFrame:
         product_order=CRACK_PRODUCT_ORDER,
         default_unit="USD/bbl",
     )
+
+
+def export_arb_scorecard(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.empty:
+        return pd.DataFrame()
+    return _series_scorecard(
+        frame,
+        value_col="value",
+        unit_col="unit",
+        product_order=EXPORT_ARB_ORDER,
+        default_unit="RMB/mt",
+    )
+
+
+def guided_scorecard(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.empty:
+        return pd.DataFrame()
+    return _series_scorecard(
+        frame,
+        value_col="value",
+        unit_col="unit",
+        product_order=GUIDED_ORDER,
+        default_unit="RMB/mt",
+    )
+
+
+def _display_product(product: str) -> str:
+    return PRODUCT_DISPLAY.get(product, product)
 
 
 def slate_spreads(prices: pd.DataFrame) -> pd.DataFrame:
@@ -326,44 +438,84 @@ def levels_figure(prices: pd.DataFrame) -> go.Figure:
     return fig
 
 
-def cracks_figure(cracks: pd.DataFrame) -> go.Figure | None:
-    if cracks.empty:
+def _bbg_figure(
+    frame: pd.DataFrame,
+    *,
+    title: str,
+    y_label: str,
+    product_order: tuple[str, ...],
+    zero_line: bool = False,
+) -> go.Figure | None:
+    if frame.empty:
         return None
-    # Chart last ~90 sessions for readability even after a 1y backfill.
-    latest = cracks["date"].max()
-    window = cracks[cracks["date"] >= latest - pd.Timedelta(days=120)].copy()
+    latest = frame["date"].max()
+    window = frame[frame["date"] >= latest - pd.Timedelta(days=120)].copy()
+    window["series"] = window["product"].map(_display_product)
+    order = [_display_product(p) for p in product_order if p in set(frame["product"])]
     fig = px.line(
         window,
         x="date",
         y="value",
-        color="product",
+        color="series",
         markers=True,
-        category_orders={
-            "product": [p for p in CRACK_PRODUCT_ORDER if p in set(window["product"])]
-        },
-        title="JLC indie refinery cracks (USD/bbl)",
-        labels={"value": "USD/bbl", "date": "Date", "product": "Product"},
+        category_orders={"series": order},
+        title=title,
+        labels={"value": y_label, "date": "Date", "series": ""},
     )
     fig.update_layout(
         legend_title_text="",
         margin=dict(l=40, r=20, t=50, b=40),
         template="plotly_white",
     )
-    fig.add_hline(y=0, line_width=1, line_dash="dot", line_color="#888")
+    if zero_line:
+        fig.add_hline(y=0, line_width=1, line_dash="dot", line_color="#888")
     return fig
 
 
-def cracks_html(sc: pd.DataFrame) -> str:
+def cracks_figure(cracks: pd.DataFrame) -> go.Figure | None:
+    return _bbg_figure(
+        cracks,
+        title="JLC indie refinery cracks (USD/bbl)",
+        y_label="USD/bbl",
+        product_order=CRACK_PRODUCT_ORDER,
+        zero_line=True,
+    )
+
+
+def export_arb_figure(frame: pd.DataFrame) -> go.Figure | None:
+    return _bbg_figure(
+        frame,
+        title="Gasoline export arb (RMB/mt)",
+        y_label="RMB/mt",
+        product_order=EXPORT_ARB_ORDER,
+        zero_line=True,
+    )
+
+
+def guided_figure(frame: pd.DataFrame) -> go.Figure | None:
+    return _bbg_figure(
+        frame,
+        title="Shandong guided gasoline (RMB/mt)",
+        y_label="RMB/mt",
+        product_order=GUIDED_ORDER,
+        zero_line=False,
+    )
+
+
+def _bbg_scorecard_html(
+    sc: pd.DataFrame,
+    *,
+    empty_note: str,
+    value_header: str,
+    footnote: str,
+) -> str:
     if sc.empty:
-        return (
-            "<p class=\"footnote\">JLC cracks landing table missing — "
-            "run <code>oil_data_ingest/scripts/fetch_jlc_cracks.py</code>.</p>"
-        )
+        return f'<p class="footnote">{empty_note}</p>'
     rows = []
     for r in sc.itertuples(index=False):
         rows.append(
             "<tr>"
-            f'<td class="left">{r.product}</td>'
+            f'<td class="left">{_display_product(r.product)}</td>'
             f"<td>{pd.Timestamp(r.as_of).strftime('%Y-%m-%d')}</td>"
             f"<td>{_fmt_num(r.price)}</td>"
             f'<td class="{_delta_class(r.dod)}">{_fmt_num(r.dod, signed=True)}</td>'
@@ -377,7 +529,7 @@ def cracks_html(sc: pd.DataFrame) -> str:
 <table class="score">
   <thead>
     <tr>
-      <th class="left">Product</th><th>As of</th><th>USD/bbl</th>
+      <th class="left">Series</th><th>As of</th><th>{value_header}</th>
       <th>DoD</th><th>DoD %</th><th>5d</th><th>5d %</th>
     </tr>
   </thead>
@@ -385,9 +537,54 @@ def cracks_html(sc: pd.DataFrame) -> str:
 {body}
   </tbody>
 </table>
-<p class="footnote">JLC via Bloomberg: ex-refinery price after tax − mainstream imported crude cost
-(CHPZIRGC / CHPZIRDC Index). Independent refineries, main imported grades.</p>
+<p class="footnote">{footnote}</p>
 """
+
+
+def cracks_html(sc: pd.DataFrame) -> str:
+    return _bbg_scorecard_html(
+        sc,
+        empty_note=(
+            "JLC cracks missing — run "
+            "<code>oil_data_ingest/scripts/fetch_jlc_cracks.py</code>."
+        ),
+        value_header="USD/bbl",
+        footnote=(
+            "JLC via Bloomberg: ex-refinery after tax − mainstream imported crude "
+            "(CHPZIRGC / CHPZIRDC Index). Indie refineries, main imported grades."
+        ),
+    )
+
+
+def export_arb_html(sc: pd.DataFrame) -> str:
+    return _bbg_scorecard_html(
+        sc,
+        empty_note=(
+            "Export arb series missing — run "
+            "<code>oil_data_ingest/scripts/fetch_jlc_cracks.py</code>."
+        ),
+        value_header="RMB/mt",
+        footnote=(
+            "Gasoline export arb (RMB/mt): SOE = FOB Singapore − Sinopec Guangzhou "
+            "ex-refinery after tax (CHPZSOGA); indie = FOB Singapore − FOB East China "
+            "after tax (CHPZIRGA)."
+        ),
+    )
+
+
+def guided_html(sc: pd.DataFrame) -> str:
+    return _bbg_scorecard_html(
+        sc,
+        empty_note=(
+            "Guided price series missing — run "
+            "<code>oil_data_ingest/scripts/fetch_jlc_cracks.py</code>."
+        ),
+        value_header="RMB/mt",
+        footnote=(
+            "Shandong guided gasoline (CNNDGPSD Index), RMB/mt — administered / "
+            "guided print (often read as a local price-cap reference)."
+        ),
+    )
 
 
 def spreads_figure(prices: pd.DataFrame) -> go.Figure | None:
@@ -430,16 +627,27 @@ def spreads_figure(prices: pd.DataFrame) -> go.Figure | None:
 def build_html(
     prices: pd.DataFrame,
     prices_path: Path,
-    cracks: pd.DataFrame,
-    cracks_path: Path,
+    bbg: pd.DataFrame,
+    bbg_path: Path,
+    *,
+    bbg_fetch_failed: bool = False,
 ) -> tuple[str, str]:
     sc = scorecard(prices)
     sp = slate_spreads(prices)
+    cracks = filter_group(bbg, "cracks")
+    export_arb = filter_group(bbg, "export_arb")
+    guided = filter_group(bbg, "guided")
     csc = cracks_scorecard(cracks)
+    esc = export_arb_scorecard(export_arb)
+    gsc = guided_scorecard(guided)
     as_of = pd.Timestamp(sc["as_of"].max()) if not sc.empty else pd.Timestamp.today()
+    stale, stale_msg = bbg_staleness(bbg, fetch_failed=bbg_fetch_failed)
     subject = f"China fuels spots | {as_of:%d %b %Y}"
+    if stale:
+        subject = f"[STALE BBG] {subject}"
+    alert = stale_banner_html(stale_msg) if stale else ""
 
-    img_levels = img_spreads = img_cracks = ""
+    img_levels = img_spreads = img_cracks = img_arb = img_guided = ""
     chart_note = ""
     try:
         img_levels = fig_to_img_tag(levels_figure(prices))
@@ -447,13 +655,18 @@ def build_html(
         img_spreads = fig_to_img_tag(fig_sp) if fig_sp is not None else ""
         fig_cr = cracks_figure(cracks)
         img_cracks = fig_to_img_tag(fig_cr) if fig_cr is not None else ""
+        fig_arb = export_arb_figure(export_arb)
+        img_arb = fig_to_img_tag(fig_arb) if fig_arb is not None else ""
+        fig_g = guided_figure(guided)
+        img_guided = fig_to_img_tag(fig_g) if fig_g is not None else ""
     except Exception as exc:  # kaleido / chrome headless can fail on some desktops
         chart_note = f"<p class=\"footnote\">Charts skipped ({type(exc).__name__}: {exc}).</p>"
 
     body = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8">{_EMAIL_CSS}</head><body>
-<h1>China fuel spots — SunSirs + JLC cracks</h1>
+<h1>China fuel spots — SunSirs + JLC / BBG</h1>
 <h2>Daily desk note &middot; data through {as_of:%d %b %Y}</h2>
+{alert}
 <p class="headline">{headline(sc)}</p>
 
 <h3>SunSirs scorecard (RMB/mt)</h3>
@@ -473,10 +686,22 @@ def build_html(
 <h3>JLC indie refinery cracks (USD/bbl)</h3>
 {cracks_html(csc)}
 <div class="section chart">{img_cracks}</div>
+
+<hr class="divider" />
+
+<h3>Gasoline export arb (RMB/mt)</h3>
+{export_arb_html(esc)}
+<div class="section chart">{img_arb}</div>
+
+<hr class="divider" />
+
+<h3>Shandong guided gasoline (RMB/mt)</h3>
+{guided_html(gsc)}
+<div class="section chart">{img_guided}</div>
 {chart_note}
 
 <p class="footnote">Sources via oil_data_ingest (report does not scrape or call Bloomberg):
-SunSirs <code>{prices_path}</code>; JLC cracks <code>{cracks_path}</code>.</p>
+SunSirs <code>{prices_path}</code>; BBG series <code>{bbg_path}</code>.</p>
 </body></html>"""
     return body, subject
 
@@ -493,12 +718,17 @@ def main(argv: list[str] | None = None) -> int:
         "--cracks",
         type=Path,
         default=DEFAULT_CRACKS,
-        help="Path to jlc cracks.parquet",
+        help="Path to jlc/cracks.parquet (cracks + export_arb + guided)",
     )
     parser.add_argument(
         "--save-only",
         action="store_true",
         help="Write HTML under scratch/; do not email",
+    )
+    parser.add_argument(
+        "--bbg-fetch-failed",
+        action="store_true",
+        help="Pre-report Bloomberg pull failed — still send, with red stalled banner",
     )
     args = parser.parse_args(argv)
 
@@ -506,11 +736,22 @@ def main(argv: list[str] | None = None) -> int:
     prices_path = args.prices.resolve()
     cracks_path = args.cracks.resolve()
     prices = load_prices(prices_path)
-    cracks = load_cracks(cracks_path)
+    bbg = load_cracks(cracks_path)
     print(f"Loaded {len(prices)} spot rows from {prices_path}", flush=True)
-    print(f"Loaded {len(cracks)} crack rows from {cracks_path}", flush=True)
+    print(f"Loaded {len(bbg)} BBG rows from {cracks_path}", flush=True)
+    if not bbg.empty and "group" in bbg.columns:
+        print(f"  groups: {bbg.groupby('group').size().to_dict()}", flush=True)
+    stale, stale_msg = bbg_staleness(bbg, fetch_failed=args.bbg_fetch_failed)
+    if stale:
+        print(f"STALE BBG WARNING: {stale_msg}", flush=True)
 
-    body, subject = build_html(prices, prices_path, cracks, cracks_path)
+    body, subject = build_html(
+        prices,
+        prices_path,
+        bbg,
+        cracks_path,
+        bbg_fetch_failed=args.bbg_fetch_failed,
+    )
 
     SAVE_DIR.mkdir(parents=True, exist_ok=True)
     as_of = pd.to_datetime(prices["date"]).max().strftime("%Y%m%d")

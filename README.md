@@ -18,21 +18,26 @@ desk_reports/
 
 Reads from `oil_data_ingest`:
 - `data/processed/sunsirs/prices.parquet` (SunSirs spots)
-- `data/processed/jlc/cracks.parquet` (JLC indie cracks via Bloomberg)
+- `data/processed/jlc/cracks.parquet` (BBG: cracks USD/bbl; export arb + Shandong guided RMB/mt)
 
 ```powershell
 cd desk_reports\china_fuels
 python report.py --save-only   # write HTML only
 python report.py               # build + email (you only while testing)
+.\run_daily.bat                # refresh SunSirs+BBG then email (Task Scheduler)
 ```
+
+`run_daily.bat` uses `Coding\.venv` (needs `blpapi`), refreshes ingest, then sends.
+If Bloomberg fails it **still emails** with a red **STALLED BBG DATA** banner and
+`[STALE BBG]` in the subject. Stale `fetched_at` (>20h on weekdays) also triggers the banner.
 
 **Suggested schedule (local PC time):**
 
 | Job | Time | Where |
 |-----|------|--------|
-| SunSirs scrape | 09:20 weekdays | `oil_data_ingest` |
-| This report | 09:30 weekdays | `china_fuels\run_daily.bat` |
+| China fuels (ingest + email) | 09:30 weekdays | `china_fuels\run_daily.bat` |
 
+Optional: keep `oil_data_ingest\scripts\run_morning.bat` @ 09:20 as a backup pull.
 Task name example: `desk_reports\china_fuels_weekdays`.
 
 ## Setup
