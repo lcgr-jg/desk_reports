@@ -641,9 +641,7 @@ def spreads_figure(prices: pd.DataFrame) -> go.Figure | None:
 
 def build_html(
     prices: pd.DataFrame,
-    prices_path: Path,
     bbg: pd.DataFrame,
-    bbg_path: Path,
     *,
     bbg_fetch_failed: bool = False,
 ) -> tuple[str, str]:
@@ -715,8 +713,9 @@ def build_html(
 <div class="section chart">{img_guided}</div>
 {chart_note}
 
-<p class="footnote">Sources via oil_data_ingest (report does not scrape or call Bloomberg):
-SunSirs <code>{prices_path}</code>; BBG series <code>{bbg_path}</code>.</p>
+<p class="footnote">Sources: SunSirs (China fuel spots); Bloomberg / JLC
+(indie cracks, export arb, Shandong guided retail). Report reads local landing
+tables only — it does not scrape or call Bloomberg at send time.</p>
 </body></html>"""
     return body, subject
 
@@ -762,9 +761,7 @@ def main(argv: list[str] | None = None) -> int:
 
     body, subject = build_html(
         prices,
-        prices_path,
         bbg,
-        cracks_path,
         bbg_fetch_failed=args.bbg_fetch_failed,
     )
 

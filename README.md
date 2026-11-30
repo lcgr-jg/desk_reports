@@ -8,11 +8,14 @@ No scraping here — keep ingest and narrative separate.
 ```
 desk_reports/
   sender.py                 # shared Kafka email helper
-  china_fuels/              # SunSirs China fuel spots daily
+  china_fuels/              # SunSirs + JLC/BBG China fuels daily
     report.py
     run_daily.bat
+    ADDING_SERIES.md        # how to add SunSirs / BBG series
     scratch/                # --save-only HTML copies
 ```
+
+See **[china_fuels/ADDING_SERIES.md](china_fuels/ADDING_SERIES.md)** for adding products or Bloomberg tickers.
 
 ## China fuels (daily)
 
