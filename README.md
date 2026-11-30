@@ -18,7 +18,7 @@ desk_reports/
 
 Reads from `oil_data_ingest`:
 - `data/processed/sunsirs/prices.parquet` (SunSirs spots)
-- `data/processed/jlc/cracks.parquet` (BBG: cracks USD/bbl; export arb + Shandong guided RMB/mt)
+- `data/processed/jlc/cracks.parquet` (BBG: cracks USD/bbl; gas/diesel export arb + Shandong guided RMB/mt)
 
 ```powershell
 cd desk_reports\china_fuels

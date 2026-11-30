@@ -35,8 +35,13 @@ DEFAULT_CRACKS = (
 )
 SAVE_DIR = HERE / "scratch"
 CRACK_PRODUCT_ORDER = ("gasoline", "diesel")
-EXPORT_ARB_ORDER = ("soe_gas_arb", "indie_gas_arb")
-GUIDED_ORDER = ("shandong_guided",)
+EXPORT_ARB_ORDER = (
+    "soe_gas_arb",
+    "indie_gas_arb",
+    "soe_diesel_arb",
+    "indie_diesel_arb",
+)
+GUIDED_ORDER = ("shandong_guided_gasoline", "shandong_guided_diesel")
 
 # Short labels for scorecard rows (product keys stay stable in the parquet).
 PRODUCT_DISPLAY = {
@@ -46,7 +51,12 @@ PRODUCT_DISPLAY = {
     "lpg": "lpg",
     "soe_gas_arb": "SOE gas arb",
     "indie_gas_arb": "Indie gas arb",
-    "shandong_guided": "Shandong guided",
+    "soe_diesel_arb": "SOE diesel arb",
+    "indie_diesel_arb": "Indie diesel arb",
+    "shandong_guided_gasoline": "Shandong guided gas",
+    "shandong_guided_diesel": "Shandong guided diesel",
+    # Legacy key before rename — still map if an old parquet slips through.
+    "shandong_guided": "Shandong guided gas",
 }
 
 # First weeks: you only. Add teammates later as a comma-separated list.
@@ -174,6 +184,10 @@ def load_cracks(path: Path) -> pd.DataFrame:
         df["group"] = "cracks"
     else:
         df["group"] = df["group"].fillna("cracks")
+    if "product" in df.columns:
+        df["product"] = df["product"].replace(
+            {"shandong_guided": "shandong_guided_gasoline"}
+        )
     return df.sort_values(["group", "product", "date"]).reset_index(drop=True)
 
 
@@ -485,7 +499,7 @@ def cracks_figure(cracks: pd.DataFrame) -> go.Figure | None:
 def export_arb_figure(frame: pd.DataFrame) -> go.Figure | None:
     return _bbg_figure(
         frame,
-        title="Gasoline export arb (RMB/mt)",
+        title="Gasoline / diesel export arb (RMB/mt)",
         y_label="RMB/mt",
         product_order=EXPORT_ARB_ORDER,
         zero_line=True,
@@ -495,7 +509,7 @@ def export_arb_figure(frame: pd.DataFrame) -> go.Figure | None:
 def guided_figure(frame: pd.DataFrame) -> go.Figure | None:
     return _bbg_figure(
         frame,
-        title="Shandong guided gasoline (RMB/mt)",
+        title="Shandong guided retail prices (RMB/mt)",
         y_label="RMB/mt",
         product_order=GUIDED_ORDER,
         zero_line=False,
@@ -565,9 +579,9 @@ def export_arb_html(sc: pd.DataFrame) -> str:
         ),
         value_header="RMB/mt",
         footnote=(
-            "Gasoline export arb (RMB/mt): SOE = FOB Singapore − Sinopec Guangzhou "
-            "ex-refinery after tax (CHPZSOGA); indie = FOB Singapore − FOB East China "
-            "after tax (CHPZIRGA)."
+            "Export arb (RMB/mt): gasoline SOE CHPZSOGA / indie CHPZIRGA; "
+            "diesel SOE CHPZSODA / indie CHPZIRDA. "
+            "Gas: FOB Singapore − (Guangzhou ex-ref / FOB East China) after tax."
         ),
     )
 
@@ -581,8 +595,9 @@ def guided_html(sc: pd.DataFrame) -> str:
         ),
         value_header="RMB/mt",
         footnote=(
-            "Shandong guided gasoline (CNNDGPSD Index), RMB/mt — administered / "
-            "guided print (often read as a local price-cap reference)."
+            "Shandong guided retail standard (RMB/mt): gasoline CNNDGPSD, "
+            "diesel CNNDDPSD — administered / guided prints (often read as local "
+            "price-cap references)."
         ),
     )
 
@@ -689,13 +704,13 @@ def build_html(
 
 <hr class="divider" />
 
-<h3>Gasoline export arb (RMB/mt)</h3>
+<h3>Export arb — gasoline / diesel (RMB/mt)</h3>
 {export_arb_html(esc)}
 <div class="section chart">{img_arb}</div>
 
 <hr class="divider" />
 
-<h3>Shandong guided gasoline (RMB/mt)</h3>
+<h3>Shandong guided retail — gasoline / diesel (RMB/mt)</h3>
 {guided_html(gsc)}
 <div class="section chart">{img_guided}</div>
 {chart_note}
