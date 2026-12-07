@@ -15,7 +15,7 @@ Scheduled send: `run_daily.bat` (refresh ingest, then `report.py`).
 
 | Kind of series | Ingest config | Landing file | Report `group` / section |
 |----------------|---------------|--------------|---------------------------|
-| SunSirs China spot (HTML) | `oil_data_ingest/config/sunsirs.yaml` | `…/sunsirs/prices.parquet` | SunSirs scorecard / levels / spreads |
+| SunSirs China spot (HTML) | `oil_data_ingest/config/sunsirs.yaml` | `…/sunsirs/prices.parquet` (+ optional `benchmark_history.parquet`) | SunSirs scorecard / levels / spreads / incentives (unified; charts default 2y) |
 | JLC / BBG index (Bloomberg) | `oil_data_ingest/config/jlc_cracks.yaml` | `…/jlc/cracks.parquet` | Filter on `group`: `cracks`, `export_arb`, or `guided` |
 
 ---
@@ -32,10 +32,14 @@ Scheduled send: `run_daily.bat` (refresh ingest, then `report.py`).
    python scripts/fetch_sunsirs.py --product naphtha
    ```
 
-3. **Report** — edit `china_fuels/report.py`:
-   - Add the key to `PRODUCT_ORDER` (scorecard + levels chart order).
+3. **Report** — edit `china_fuels/report.py` (and `incentives.py` if needed):
+   - Add the key to `PRODUCT_ORDER` (scorecard + levels chart order) for fuels.
    - Optionally add a short name in `PRODUCT_DISPLAY`.
-   - If you want a new **spread**, extend `slate_spreads` / `spreads_figure` with another pair.
+   - If you want a new **slate spread**, extend `slate_spreads` / `spreads_figure`.
+   - For **gasoline vs petchem incentives**, add a row to `SPREAD_SPECS` in
+     `china_fuels/incentives.py` (signed so **+ = petchem favoured**; set
+     `tax_basis` / CT in ingest config). Also add the label to the right
+     `CHART_GROUPS` swing-point bucket (reformer / FCC / C4 / cracker / downstream).
 4. **Check**:
 
    ```powershell
